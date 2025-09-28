@@ -1,0 +1,141 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mysql-init-script
+  namespace: spark-apps
+data:
+  init.sql: |
+    CREATE DATABASE IF NOT EXISTS food_clustering;
+    USE food_clustering;
+    
+    CREATE TABLE IF NOT EXISTS model_runs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        run_name VARCHAR(255) NOT NULL,
+        k_clusters INT NOT NULL,
+        max_iter INT NOT NULL,
+        seed INT NOT NULL,
+        silhouette_score DECIMAL(15,10),
+        status VARCHAR(50) DEFAULT 'running',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP NULL
+    );
+    
+    CREATE TABLE IF NOT EXISTS processed_data (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        run_id INT,
+        energy DECIMAL(10,4),
+        protein DECIMAL(10,4),
+        carbs DECIMAL(10,4),
+        sugar DECIMAL(10,4),
+        fat DECIMAL(10,4),
+        sat_fat DECIMAL(10,4),
+        fiber DECIMAL(10,4),
+        salt DECIMAL(10,4),
+        sodium DECIMAL(10,4),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_run_id (run_id)
+    );
+    
+    CREATE TABLE IF NOT EXISTS clustering_results (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        run_id INT,
+        data_id INT,
+        cluster_id INT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (run_id) REFERENCES model_runs(id)
+    );
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mysql-secret
+  namespace: spark-apps
+type: Opaque
+data:
+  mysql-root-password: cm9vdHBhc3N3b3Jk
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql
+  namespace: spark-apps
+  labels:
+    app: mysql
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mysql
+  template:
+    metadata:
+      labels:
+        app: mysql
+    spec:
+      containers:
+      - name: mysql
+        image: mysql:8.0
+        ports:
+        - containerPort: 3306
+        env:
+        - name: MYSQL_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mysql-secret
+              key: mysql-root-password
+        - name: MYSQL_DATABASE
+          value: food_clustering
+        volumeMounts:
+        - name: mysql-storage
+          mountPath: /var/lib/mysql
+        - name: init-script
+          mountPath: /docker-entrypoint-initdb.d
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          exec:
+            command:
+            - mysqladmin
+            - ping
+            - -h
+            - localhost
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - mysql
+            - -h
+            - localhost
+            - -u
+            - root
+            - -prootpassword
+            - -e
+            - "SELECT 1"
+          initialDelaySeconds: 5
+          periodSeconds: 2
+      volumes:
+      - name: mysql-storage
+        emptyDir: {}
+      - name: init-script
+        configMap:
+          name: mysql-init-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-service
+  namespace: spark-apps
+  labels:
+    app: mysql
+spec:
+  selector:
+    app: mysql
+  ports:
+  - port: 3306
+    targetPort: 3306
+  type: ClusterIP
